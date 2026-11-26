@@ -20,6 +20,8 @@ import (
 const piProcessFixture = `#!/usr/bin/env python3
 import sys,json,os,uuid,time,pathlib
 a=sys.argv[1:]
+if '--help' in a:
+ print('\n'.join(['--mode','--offline','--no-session','--extension','--tools','--session-dir','--session','--provider','--model','--list-models','--no-builtin-tools','--no-extensions','--no-context-files','--no-skills','--no-prompt-templates','--no-themes','--no-approve']));sys.exit(0)
 if '--version' in a: print('1.0.2-fixture');sys.exit(0)
 if '--list-models' in a:
  print('provider model context max-out thinking images\nopenai gpt-5-mini 400K 128K yes no\nopenai gpt-4.1 1M 32K no no');sys.exit(0)
@@ -30,7 +32,8 @@ session_file=str(pathlib.Path(arg('--session-dir',os.getcwd()))/('date_'+session
 def out(x): print(json.dumps(x),flush=True)
 for line in sys.stdin:
  q=json.loads(line);kind=q.get('type');data={}
- if kind=='get_state':data={'sessionId':session,'sessionFile':session_file,'isStreaming':streaming,'messageCount':1}
+ if kind=='get_state':data={'sessionId':session,'sessionFile':None if '--no-session' in a else session_file,'isStreaming':streaming,'messageCount':1}
+ if kind=='get_commands':data={'commands':[{'name':'llmtools-runtime-probe','source':'extension','description':json.dumps(arg('--tools','').split(','))}]}
  if kind=='get_last_assistant_text':data={'text':'fixture completed'}
  if kind=='abort':streaming=False
  out({'type':'response','id':q['id'],'command':kind,'success':True,'data':data})

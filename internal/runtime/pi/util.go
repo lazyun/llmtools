@@ -216,7 +216,7 @@ func mapAssistantError(text string) error {
 type sessionInfo struct {
 	SessionID   string `json:"sessionId"`
 	SessionFile string `json:"sessionFile"`
-	IsStreaming bool   `json:"isStreaming"`
+	IsStreaming *bool  `json:"isStreaming"`
 	Model       struct {
 		Provider string `json:"provider"`
 		ID       string `json:"id"`
@@ -231,7 +231,7 @@ func (p *process) sessionState(ctx context.Context) (sessionInfo, error) {
 		return sessionInfo{}, e
 	}
 	var info sessionInfo
-	if json.Unmarshal(data, &info) != nil {
+	if json.Unmarshal(data, &info) != nil || info.IsStreaming == nil {
 		return sessionInfo{}, agent.E("RUNTIME_PROTOCOL_ERROR")
 	}
 	return info, nil
@@ -243,7 +243,7 @@ func (p *process) waitIdle(ctx context.Context) bool {
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		info, e := p.sessionState(ctx)
-		if e == nil && !info.IsStreaming {
+		if e == nil && !*info.IsStreaming {
 			return true
 		}
 		if !time.Now().Before(deadline) || ctx.Err() != nil {
@@ -260,10 +260,10 @@ func (p *process) lastAssistantText(ctx context.Context) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	var out struct {
+	var out *struct {
 		Text *string `json:"text"`
 	}
-	if json.Unmarshal(data, &out) != nil {
+	if json.Unmarshal(data, &out) != nil || out == nil {
 		return "", agent.E("RUNTIME_PROTOCOL_ERROR")
 	}
 	if out.Text == nil {

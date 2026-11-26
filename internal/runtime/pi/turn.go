@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
 )
@@ -19,13 +18,14 @@ type launch struct {
 	workdir   string
 	env       []string
 	args      []string
+	tools     []string
 }
 
 func (a *Adapter) base() (launch, error) {
 	if a.extension == "" {
 		return launch{}, agent.E("RUNTIME_UNAVAILABLE")
 	}
-	bin, e := exec.LookPath(a.spec.Binary)
+	bin, e := LookPath(a.spec.Binary)
 	if e != nil {
 		return launch{}, agent.E("RUNTIME_NOT_FOUND")
 	}
@@ -62,19 +62,16 @@ func (a *Adapter) launchArgs(l *launch, token string, repoRead bool, provider, m
 		shell = execution[1]
 	}
 	l.env = append(l.env, fmt.Sprintf("LLMTOOLS_REPO_WRITE=%d", boolInt(write)), fmt.Sprintf("LLMTOOLS_SHELL=%d", boolInt(shell)))
-	tools := toolAllowlist(repoRead, write, shell)
+	l.tools = toolAllowlist(repoRead, write, shell)
 	l.args = append(l.args,
 		"-e", l.extension,
-		"--no-builtin-tools",
-		"--tools", strings.Join(tools, ","),
-		// Discovery is off everywhere except this run: an extension, skill,
-		// prompt template, theme, AGENTS.md or project-local setting found in the
-		// working directory or the user's Pi config can neither join the tool
-		// surface nor shape the prompt.
-		"--no-extensions", "--no-context-files", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve",
+		"--tools", strings.Join(l.tools, ","),
 		"--session-dir", a.spec.SessionDir,
-		"--provider", provider, "--model", model,
 	)
+	l.args = append(l.args, isolationFlags...)
+	if provider != "" {
+		l.args = append(l.args, "--provider", provider, "--model", model)
+	}
 	if sessionID != "" {
 		l.args = append(l.args, "--session", sessionID)
 	}
@@ -90,7 +87,10 @@ func boolInt(v bool) int {
 
 // attach waits for Pi to report the session identity it actually created or
 // restored, before Core freezes the run binding.
-func (a *Adapter) attach(ctx context.Context, p *process) (string, string, error) {
+func (a *Adapter) attach(ctx context.Context, p *process, tools []string) (string, string, error) {
+	if err := p.verifyTools(ctx, tools); err != nil {
+		return "", "", err
+	}
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		state, e := p.sessionState(ctx)
@@ -124,12 +124,17 @@ func (a *Adapter) processFor(ctx context.Context, h agent.RuntimeHandle, l launc
 	if e != nil {
 		return nil, e
 	}
+	caps, e := a.checkRuntime(ctx, l)
+	if e != nil {
+		return nil, e
+	}
+	l.args = caps.appendFlags(l.args)
 	args := a.launchArgs(&l, h.ControlToken, h.RepoRead, provider, model, h.SessionID, h.RepoWrite, h.Shell)
 	p, e := startProcess(ctx, l, args)
 	if e != nil {
 		return nil, e
 	}
-	id, _, e := a.attach(ctx, p)
+	id, _, e := a.attach(ctx, p, l.tools)
 	if e != nil {
 		p.kill()
 		return nil, e

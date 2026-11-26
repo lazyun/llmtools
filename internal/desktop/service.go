@@ -7,6 +7,7 @@ import (
 	"ai-worker-mcp/internal/localfs"
 	"ai-worker-mcp/internal/runtime/factory"
 	"ai-worker-mcp/internal/runtime/opencode"
+	"ai-worker-mcp/internal/runtime/pi"
 	"ai-worker-mcp/internal/service"
 	"ai-worker-mcp/internal/store"
 	"context"
@@ -289,10 +290,9 @@ func (s *Service) SaveRoutings(ctx context.Context, routings map[string]config.A
 		if !config.Name.MatchString(role) || !validAgent {
 			return agent.E("AGENT_NOT_FOUND")
 		}
-		if routing.Model != "" && !models[routing.Model] {
-			return agent.E("MODEL_NOT_AVAILABLE")
-		}
-		if routing.Exposed && routing.Model == "" {
+		// Hidden roles may retain their model while it is absent from Pi.
+		// Reopening a role always validates the selection against a fresh catalogue.
+		if routing.Exposed && !models[routing.Model] {
 			return agent.E("MODEL_NOT_AVAILABLE")
 		}
 	}
@@ -364,12 +364,14 @@ func (s *Service) SetBinary(path string) error {
 	return nil
 }
 
-// FindBinary searches PATH for the named executable and returns its absolute
-// path, or "" when nothing matching is found. It is the backend half of the
-// auto-detect button; the frontend supplies the name ("opencode" or "pi").
+// FindBinary returns the absolute executable path for the auto-detect button.
 func (s *Service) FindBinary(name string) string {
 	if name == "" {
 		return ""
+	}
+	if name == pi.Kind {
+		found, _ := pi.LookPath(name)
+		return found
 	}
 	found, e := exec.LookPath(name)
 	if e != nil {
@@ -501,7 +503,7 @@ func (s *Service) ProbeRuntime(ctx context.Context) []Check {
 		defer runtime.Close()
 		health, e := runtime.Adapter.Health(ctx)
 		result := check("Pi protocol", e)
-		if e == nil {
+		if e == nil && health.Version != "" {
 			result.Message = "Pi " + health.Version
 		}
 		return []Check{result}

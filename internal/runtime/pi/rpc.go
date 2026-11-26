@@ -83,7 +83,7 @@ func startProcess(ctx context.Context, l launch, args []string) (*process, error
 		return nil, agent.E("RUNTIME_NOT_FOUND")
 	}
 	cmd.Dir = l.workdir
-	cmd.Env = commandEnvironment(l.binary, l.env)
+	cmd.Env = commandEnvironment(ctx, l.binary, l.env)
 	// The child runs in its own supervised tree (process group on Unix, Job
 	// Object on Windows) so cancellation reaches Pi's own children too.
 	procsup.Configure(cmd)

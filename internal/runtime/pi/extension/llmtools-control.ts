@@ -263,6 +263,15 @@ function controlTools(pi) {
 }
 
 export default function (pi) {
+  // RPC get_commands lets the adapter verify the resolved tools before it
+  // submits a prompt, including when Pi restores a session.
+  pi.on("session_start", () => {
+    pi.registerCommand("llmtools-runtime-probe", {
+      description: JSON.stringify(pi.getActiveTools()),
+      handler: async () => {},
+    });
+  });
+
   // Pi is started with --no-builtin-tools plus an exact --tools allowlist, so a
   // native execution tool reaching this hook means the surface moved. Deny it
   // here as well rather than trusting the launch flags alone.

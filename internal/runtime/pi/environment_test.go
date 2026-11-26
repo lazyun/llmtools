@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -36,5 +37,56 @@ func TestPiLaunchFindsAdjacentInterpreterOutsidePATH(t *testing.T) {
 	}
 	if path := os.Getenv("PATH"); path != "/usr/bin:/bin" {
 		t.Fatalf("parent PATH changed: %s", path)
+	}
+}
+
+func TestPiLookupFindsManagedLauncherOutsidePATH(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("managed launcher uses a Unix installation path")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", filepath.Join(home, "empty"))
+	dir := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	launcher := filepath.Join(dir, "pi")
+	if err := os.WriteFile(launcher, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := LookPath("pi"); err != nil || got != launcher {
+		t.Fatalf("managed launcher: %q, %v", got, err)
+	}
+	if got, err := LookPath(filepath.Join(home, "old", "pi")); err == nil {
+		t.Fatalf("missing explicit path resolved as %s", got)
+	}
+}
+
+func TestNVMDefaultNodeDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("NVM uses a Unix shell")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("NVM_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	nvm := filepath.Join(home, ".nvm")
+	bin := filepath.Join(nvm, "versions", "node", "v23.11.1", "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "node"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := `nvm() {
+  [ "$*" = "which --silent default" ] || return 1
+  printf '%s\n' "$NVM_DIR/versions/node/v23.11.1/bin/node"
+}`
+	if err := os.WriteFile(filepath.Join(nvm, "nvm.sh"), []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := nvmDefaultNodeDirectory(context.Background()); got != bin {
+		t.Fatalf("NVM default Node directory: %q, want %q", got, bin)
 	}
 }

@@ -97,12 +97,21 @@ func TestDesktopPiProbeUsesOfflineRPC(t *testing.T) {
 	t.Setenv("PI_PROBE_ARGV", argv)
 	t.Setenv("PI_PROBE_COMMANDS", commands)
 	script := `#!/bin/sh
+if [ "$1" = "--help" ]; then
+ printf '  %s\n' --mode --offline --no-session --extension --tools --session-dir --session --provider --model --list-models --no-builtin-tools --no-extensions --no-context-files --no-skills --no-prompt-templates --no-themes --no-approve
+ exit 0
+fi
 if [ "$1" = "--version" ]; then echo "1.0.2-test"; exit 0; fi
 printf '%s\n' "$@" > "$PI_PROBE_ARGV"
 while IFS= read -r line; do
  printf '%s\n' "$line" >> "$PI_PROBE_COMMANDS"
  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
- printf '{"type":"response","id":"%s","success":true,"data":{"sessionId":"probe-session"}}\n' "$id"
+ case "$line" in
+  *'"type":"get_state"'*) data='{"sessionId":"probe-session","isStreaming":false}' ;;
+  *'"type":"get_commands"'*) data='{"commands":[{"name":"llmtools-runtime-probe","source":"extension","description":"[\"llmtools_control_request_context\",\"llmtools_control_request_decision\"]"}]}' ;;
+  *) data='{}' ;;
+ esac
+ printf '{"type":"response","id":"%s","success":true,"data":%s}\n' "$id" "$data"
 done
 `
 	if e := os.WriteFile(binary, []byte(script), 0o700); e != nil {
@@ -124,7 +133,7 @@ done
 	if e != nil {
 		t.Fatal(e)
 	}
-	for _, flag := range []string{"--offline", "--no-session", "--no-tools", "--no-builtin-tools", "--no-extensions"} {
+	for _, flag := range []string{"--offline", "--no-session", "--tools", "--no-builtin-tools", "--no-extensions"} {
 		if !strings.Contains("\n"+string(args), "\n"+flag+"\n") {
 			t.Fatalf("probe omitted %s: %s", flag, args)
 		}
@@ -222,7 +231,7 @@ func TestDesktopPiModelRouting(t *testing.T) {
 	routes := map[string]config.AgentRouting{
 		"implementation": {Exposed: true, Model: model},
 		"review":         {Exposed: true, Model: "openai/gpt-5-mini"},
-		"research":       {Exposed: false},
+		"research":       {Exposed: false, Model: "huggingface/retired-model"},
 	}
 	if e := s.SaveRoutings(ctx, routes); e != nil {
 		t.Fatal(e)
@@ -239,6 +248,11 @@ func TestDesktopPiModelRouting(t *testing.T) {
 	before, e := os.ReadFile(filepath.Join(s.config.Directory, "config.toml"))
 	if e != nil {
 		t.Fatal(e)
+	}
+	research := routes["research"]
+	research.Exposed = true
+	if err := s.SaveRoutings(ctx, map[string]config.AgentRouting{"research": research}); err == nil || !strings.Contains(err.Error(), "MODEL_NOT_AVAILABLE") {
+		t.Fatalf("reopening a role with a missing model: %v", err)
 	}
 	for _, tc := range []struct {
 		route config.AgentRouting
@@ -319,6 +333,9 @@ func TestDesktopPiInstalledCatalogueRouting(t *testing.T) {
 	defer s.Close()
 	if e := s.SaveRuntime(config.Runtime{Type: "pi", Binary: binary, SessionDir: filepath.Join(dir, "sessions")}); e != nil {
 		t.Fatal(e)
+	}
+	if probe := s.ProbeRuntime(context.Background()); len(probe) != 1 || probe[0].Status != "PASS" {
+		t.Fatalf("installed Pi protocol: %+v", probe)
 	}
 	discovery, e := s.DiscoverRouting(context.Background())
 	if e != nil || len(discovery.Agents) != 0 || len(discovery.Models) == 0 {

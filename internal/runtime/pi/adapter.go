@@ -5,9 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 )
@@ -19,10 +17,8 @@ const Kind = "pi"
 // dispatched, so a failed handoff cannot leave an orphan runtime behind.
 const launchIdleTTL = 2 * time.Minute
 
-// healthTTL bounds how often the passive RPC handshake re-runs. Core calls
-// Health both as a pre-flight check and again from StartTask, and each probe is
-// a process launch, so the answer is held briefly. It is a freshness window for
-// a passive observation, not a claim that readiness can change in that window.
+// healthTTL lets task startup reuse a capability probe just performed by Core.
+// Each newly launched session still verifies its own tool selection.
 const healthTTL = 30 * time.Second
 
 // Spec carries everything the adapter needs to launch Pi. The session and
@@ -45,7 +41,7 @@ type Adapter struct {
 	extension string              // materialised bridge path
 	models    []agent.RuntimeModel
 	modelsAt  time.Time
-	version   string
+	caps      runtimeCapabilities
 	healthAt  time.Time
 }
 
@@ -89,72 +85,17 @@ func (a *Adapter) RuntimeKind() string { return Kind }
 // not agents Pi can list, so this adapter never reports them as its own.
 func (a *Adapter) AgentCatalogueSupported() bool { return false }
 
-// Health proves the Pi transport can start and speak its protocol. It is
-// passive by construction: the probe runs --offline with every tool disabled and
-// without persisting a session, so a healthy result says nothing about a model,
-// a provider or a credential, and no provider traffic is generated.
+// Health checks compatibility without persisting a session or prompting a model.
 func (a *Adapter) Health(ctx context.Context) (agent.Health, error) {
-	a.mu.Lock()
-	cached, probed := a.version, a.healthAt
-	a.mu.Unlock()
-	if cached != "" && probed.Add(healthTTL).After(time.Now()) {
-		return agent.Health{Healthy: true, Version: cached}, nil
-	}
-	bin, e := exec.LookPath(a.spec.Binary)
+	l, e := a.base()
 	if e != nil {
-		return agent.Health{}, agent.E("RUNTIME_NOT_FOUND")
-	}
-	if cached == "" {
-		cmd, commandErr := piCommand(ctx, bin, "--version")
-		if commandErr != nil {
-			return agent.Health{}, agent.E("RUNTIME_NOT_FOUND")
-		}
-		cmd.Env = commandEnvironment(bin, nil)
-		out, e := cmd.Output()
-		if e != nil {
-			return agent.Health{}, agent.E("RUNTIME_NOT_FOUND")
-		}
-		cached = strings.TrimSpace(string(out))
-		if cached == "" {
-			return agent.Health{}, agent.E("RUNTIME_PROTOCOL_ERROR")
-		}
-	}
-	if e := a.probeHandshake(ctx, bin); e != nil {
 		return agent.Health{}, e
 	}
-	a.mu.Lock()
-	a.version, a.healthAt = cached, time.Now()
-	a.mu.Unlock()
-	return agent.Health{Healthy: true, Version: cached}, nil
-}
-
-// probeHandshake starts one RPC-only Pi process and completes a single
-// get_state round trip. Anything that cannot answer the protocol is not
-// accepted as a usable runtime, so a misinstalled or incompatible Pi fails
-// closed here rather than at the first dispatched turn.
-func (a *Adapter) probeHandshake(ctx context.Context, bin string) error {
-	l := launch{binary: bin, extension: a.extension, workdir: a.spec.WorkingDir}
-	args := []string{
-		"--offline", "--no-session", "--no-tools", "--no-builtin-tools",
-		"--no-extensions", "--no-context-files", "--no-skills", "--no-prompt-templates",
-		"--no-themes", "--no-approve", "--session-dir", a.spec.SessionDir,
-	}
-	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	p, e := startProcess(callCtx, l, args)
+	caps, e := a.checkRuntime(ctx, l)
 	if e != nil {
-		return e
+		return agent.Health{}, e
 	}
-	defer p.kill()
-	data, e := p.request(callCtx, "health-"+shortID(), map[string]any{"type": "get_state"})
-	if e != nil {
-		return mapProcessError(p, e)
-	}
-	var state sessionInfo
-	if json.Unmarshal(data, &state) != nil || state.SessionID == "" {
-		return agent.E("RUNTIME_PROTOCOL_ERROR")
-	}
-	return nil
+	return agent.Health{Healthy: true, Version: caps.version}, nil
 }
 
 // ListAgents returns no entries, because there is no Pi catalogue to report. An
@@ -174,11 +115,15 @@ func (a *Adapter) ListModels(ctx context.Context) ([]agent.RuntimeModel, error) 
 	if fresh && len(models) > 0 {
 		return models, nil
 	}
-	cmd, commandErr := piCommand(ctx, a.spec.Binary, "--offline", "--list-models")
+	bin, err := LookPath(a.spec.Binary)
+	if err != nil {
+		return nil, agent.E("RUNTIME_NOT_FOUND")
+	}
+	cmd, commandErr := piCommand(ctx, bin, "--offline", "--list-models")
 	if commandErr != nil {
 		return nil, agent.E("RUNTIME_NOT_FOUND")
 	}
-	cmd.Env = commandEnvironment(a.spec.Binary, nil)
+	cmd.Env = commandEnvironment(ctx, bin, nil)
 	out, e := cmd.Output()
 	if e != nil {
 		return nil, agent.E("RUNTIME_UNAVAILABLE")
@@ -196,17 +141,17 @@ func (a *Adapter) ListModels(ctx context.Context) ([]agent.RuntimeModel, error) 
 	return models, nil
 }
 
-func (a *Adapter) findModel(id string) (agent.RuntimeModel, bool) {
-	models, e := a.ListModels(context.Background())
+func (a *Adapter) checkModel(ctx context.Context, id string) error {
+	models, e := a.ListModels(ctx)
 	if e != nil {
-		return agent.RuntimeModel{}, false
+		return e
 	}
 	for _, m := range models {
 		if m.ID == id {
-			return m, true
+			return nil
 		}
 	}
-	return agent.RuntimeModel{}, false
+	return agent.E("MODEL_NOT_AVAILABLE")
 }
 
 // StartTask creates the Pi session and mints the run's opaque control token.
@@ -222,27 +167,29 @@ func (a *Adapter) StartTaskInSession(ctx context.Context, t agent.AgentTask, nam
 	if err := t.Capabilities.ValidateForRole(t.Agent); err != nil {
 		return agent.RuntimeHandle{}, err
 	}
-	if _, e := a.Health(ctx); e != nil {
+	l, e := a.base()
+	if e != nil {
+		return agent.RuntimeHandle{}, e
+	}
+	caps, e := a.checkRuntime(ctx, l)
+	if e != nil {
 		return agent.RuntimeHandle{}, e
 	}
 	provider, modelID, e := splitModel(model)
 	if e != nil {
 		return agent.RuntimeHandle{}, e
 	}
-	if _, found := a.findModel(model); !found {
-		return agent.RuntimeHandle{}, agent.E("MODEL_NOT_AVAILABLE")
-	}
-	token := newControlToken()
-	l, e := a.base()
-	if e != nil {
+	if e := a.checkModel(ctx, model); e != nil {
 		return agent.RuntimeHandle{}, e
 	}
+	token := newControlToken()
+	l.args = caps.appendFlags(l.args)
 	args := a.launchArgs(&l, token, t.Capabilities.RepoRead, provider, modelID, sessionID, t.Capabilities.RepoWrite, t.Capabilities.Shell)
 	p, e := startProcess(ctx, l, args)
 	if e != nil {
 		return agent.RuntimeHandle{}, e
 	}
-	id, sessionFile, e := a.attach(ctx, p)
+	id, sessionFile, e := a.attach(ctx, p, l.tools)
 	if e != nil {
 		p.kill()
 		return agent.RuntimeHandle{}, e

@@ -10,12 +10,12 @@ Codex sends a single `prompt`, which llmTools forwards verbatim. Completed assis
 
 1. Install and configure Pi, including provider authentication and the models you want to use.
 2. Open AI Worker. On **Runtimes**, choose the Pi executable and a durable Pi session directory, then save.
-3. Click **Check Pi** to verify the executable and offline RPC protocol. This check does not invoke a model. Pi starts automatically for each task; there is no server start/stop control, endpoint or port setting.
+3. Click **Check Pi** to probe the CLI options, offline RPC commands, and tool isolation llmTools needs. Compatibility is based on these capabilities. The Pi version is shown when available. The check makes no model calls. Pi starts automatically for each task.
 4. On **Agents**, refresh the Pi model catalogue, choose a model for each role, enable the roles Codex may use, and save routing. Pi has no named-agent selector.
 5. In **Settings → Authorized Workspaces**, authorize the project directory.
 6. In **Codex Integration**, inject the delegation Skill, copy the MCP configuration into Codex, and run **Probe MCP**. Reconnect the Codex MCP connection after changing role exposure or replacing its executable.
 
-**Check Pi** validates transport availability. **Probe MCP** validates the MCP protocol and exposed tools. Neither proves that provider credentials or a selected model can complete a real task; delegate a small request from Codex to check that separately.
+**Probe MCP** validates the MCP protocol and exposed tools. Delegate a small request from Codex to verify your provider credentials and selected model.
 
 ## Roles
 

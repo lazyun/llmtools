@@ -13,8 +13,30 @@ import (
 // which the adapter passes down because it launches the child with os.Environ().
 const fakePiScript = `#!/bin/sh
 [ -n "$FAKE_PI_ARGV" ] && printf '%s\n' "$@" >> "$FAKE_PI_ARGV"
-if [ "$1" = "--version" ]; then echo "${FAKE_PI_VERSION:-0.85.1-fake}"; exit 0; fi
+if [ "$1" = "--help" ]; then
+  printf '  %s\n' --mode --offline --no-session --extension --tools --session-dir --session --provider --model --list-models --no-builtin-tools --no-extensions --no-context-files --no-skills --no-prompt-templates --no-themes
+  [ "$FAKE_PI_MISSING_FLAG" != "1" ] && printf '  %s\n' --no-approve
+  [ "$FAKE_PI_NO_MCP" = "1" ] && printf '  %s\n' --no-mcp
+  exit 0
+fi
+if [ "$1" = "--version" ]; then
+  [ "$FAKE_PI_NO_VERSION" = "1" ] && exit 1
+  echo "${FAKE_PI_VERSION:-0.85.1-fake}"
+  exit 0
+fi
 if [ "$1" = "--list-models" ] || [ "$2" = "--list-models" ]; then printf '%s\n' "$FAKE_PI_MODEL_TABLE"; exit 0; fi
+ephemeral=0
+tool_arg=0
+for arg in "$@"; do
+  if [ "$tool_arg" = "1" ]; then tools="$arg"; fi
+  tool_arg=0
+  [ "$arg" = "--tools" ] && tool_arg=1
+  [ "$arg" = "--no-session" ] && ephemeral=1
+done
+if [ "$ephemeral" = "0" ] && [ -n "$FAKE_PI_TASK_EXTRA_TOOL" ]; then
+  tools="$tools,$FAKE_PI_TASK_EXTRA_TOOL"
+fi
+tools=$(printf '%s' "$tools" | sed 's/,/\\",\\"/g')
 session="${FAKE_PI_SESSION-pi-test-session}"
 if [ "$FAKE_PI_UNIQUE_SESSIONS" = "1" ]; then
   session="pi-test-$$"
@@ -29,11 +51,20 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
   [ -n "$id" ] || continue
   case "$line" in
+    *"\"type\":\"$FAKE_PI_UNSUPPORTED_RPC\""*)
+      printf '{"type":"response","id":"%s","success":false,"error":"unknown command"}\n' "$id"
+      continue
+      ;;
+  esac
+  case "$line" in
     *'"type":"get_state"'*)
       printf '{"type":"response","id":"%s","command":"get_state","success":true,"data":{"sessionId":"%s","isStreaming":false,"messageCount":1}}\n' "$id" "$session"
       ;;
     *'"type":"get_last_assistant_text"'*)
       printf '{"type":"response","id":"%s","command":"get_last_assistant_text","success":true,"data":{"text":"%s"}}\n' "$id" "$FAKE_PI_TEXT"
+      ;;
+    *'"type":"get_commands"'*)
+      printf '{"type":"response","id":"%s","command":"get_commands","success":true,"data":{"commands":[{"name":"llmtools-runtime-probe","source":"extension","description":"[\\"%s\\"]"}]}}\n' "$id" "$tools"
       ;;
     *'"type":"prompt"'*)
       printf '{"type":"response","id":"%s","command":"prompt","success":true,"data":{}}\n' "$id"
